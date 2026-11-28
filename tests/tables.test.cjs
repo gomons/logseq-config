@@ -15,6 +15,12 @@ let content =
   writes = [];
 const block = () => ({ uuid: "b", content, page: { id: 1 } });
 let poll;
+let nextFrame = 0;
+const frames = new Map();
+const flushFrames = () => {
+  const pending = [...frames.values()]; frames.clear();
+  pending.forEach(callback => callback());
+};
 window.logseq = {
   api: {
     get_state_from_store: () => "graph",
@@ -39,6 +45,8 @@ vm.runInNewContext(fs.readFileSync("src/js/inherited-properties.js", "utf8") + f
   AbortController,
   setInterval: (cb) => ((poll = cb), 1),
   clearInterval() {},
+  requestAnimationFrame: callback => { frames.set(++nextFrame, callback); return nextFrame; },
+  cancelAnimationFrame: id => frames.delete(id),
   console,
 });
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -109,6 +117,7 @@ const blur = (node) => node.dispatchEvent(new window.Event("blur"));
     const event = new window.Event(type, {cancelable: true});
     Object.assign(event, {button: 0, pointerId: 1, clientX: x, clientY: y});
     button.dispatchEvent(event);
+    flushFrames();
   };
   document.querySelectorAll(".notes-table-editor th").forEach((cell, i) => {
     cell.getBoundingClientRect = () => ({left:i*100, right:(i+1)*100, top:0, bottom:40, width:100,height:40});
@@ -197,7 +206,44 @@ const blur = (node) => node.dispatchEvent(new window.Event("blur"));
     "Edit/View switches preserve temporary proportions");
   content = content.replace("table-wrap:: true","table-wrap:: false"); await poll();
   assert(!document.querySelector(".notes-table-resizer"));
+  // Regression: 200 rows must not trigger a full geometry scan per mouse event.
+  content = "table-editable:: true\ntable-wrap:: false\n| A | B | C |\n| --- | --- | --- |\n" +
+    Array.from({length: 200}, (_, i) => `| row ${i} | value | value |`).join("\n");
+  await poll(); flushFrames();
+  const large = document.querySelector(".notes-table-scroll");
+  let reads = 0;
+  const bounds = {left:100,right:700,top:100,bottom:6500,width:600,height:6400};
+  large.getBoundingClientRect = () => { reads++; return bounds; };
+  large.querySelector("table").getBoundingClientRect = () => { reads++; return bounds; };
+  large.querySelectorAll("th, tbody tr").forEach((item, i) => {
+    item.getBoundingClientRect = () => {
+      reads++;
+      return {...bounds, top:100+i*30, bottom:130+i*30, height:30};
+    };
+  });
+  pointer(document, "pointermove", 150, 160);
+  reads = 0;
+  for (let i = 0; i < 100; i++) pointer(document, "pointermove", 150+i, 160);
+  assert.equal(reads, 200, "Steady hover only measures table bounds, independent of row count");
+  reads = 0;
+  for (let i = 0; i < 100; i++) window.dispatchEvent(new window.Event("scroll"));
+  assert.equal(reads, 0, "Scroll measurements wait for the animation frame");
+  assert.equal(frames.size, 1, "Scroll events coalesce into one frame");
+  flushFrames();
+  assert.equal(reads, 205, "Each row/header is measured once, shared by move/delete controls");
+  const firstInput = inputs()[0];
+  let wrapWrites = 0;
+  const originalSetAttribute = firstInput.setAttribute;
+  firstInput.setAttribute = function (name, value) {
+    if (name === "wrap") wrapWrites++;
+    return originalSetAttribute.call(this, name, value);
+  };
+  await poll(); await poll();
+  assert.equal(wrapWrites, 0, "Idle polling must not rewrite every input's attributes");
+  window.dispatchEvent(new window.Event("scroll"));
+  assert.equal(frames.size, 1);
   window.notesTableEditor.abort();
+  assert.equal(frames.size, 0, "Cleanup cancels pending layout work");
   assert(!document.querySelector(".notes-table-editor"));
   assert(!document.querySelector(".notes-table-drag-overlay"));
   assert(!native.classList.contains("notes-table-wrap"));

@@ -130,8 +130,8 @@ Enter saves and Shift+Enter inserts a newline. Inputs overlay text-sized cells
 without adding intrinsic input width or control gutters. Drag the handles to the
 left of rows or above headers to reorder them; the insertion line previews the
 position and Escape cancels the drag. Handles appear on hover on desktop and
-remain visible on touch devices. Crosses on the right delete rows; crosses below
-the table delete columns. The last row and column are kept. `Add row` appends an
+remain visible on touch devices. Crosses on the right delete rows; crosses beside the column handles above
+the header delete columns. The last row and column are kept. `Add row` appends an
 empty row; `Add column` appends a column named `Column`.
 With `table-wrap:: true`, drag a header boundary to resize its two adjacent
 columns without changing the total width. Sizes are temporary, local to the

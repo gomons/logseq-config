@@ -103,29 +103,59 @@
     const handles = [];
     const cells = () => [...(grid.querySelector("tr")?.children || [])];
     const rows = () => [...grid.querySelectorAll("tbody tr")];
+    let frame = null, disposed = false;
+    const resizers = [];
     const position = () => {
-      if (!editor.isConnected) return;
+      if (disposed || !editor.isConnected) return;
+      // Read geometry once per element, before any style writes. Interleaving
+      // reads and writes here used to force layout for every row control.
       const area = editor.getBoundingClientRect();
-      handles.forEach(({button, element, column, deletion}) => {
-        const r = element.getBoundingClientRect();
-        const x = column ? r.left + r.width / 2 - 12 : deletion ? Math.min(grid.getBoundingClientRect().right, area.right) + 2 : area.left - 26;
-        const y = column ? deletion ? grid.getBoundingClientRect().bottom + 2 : r.top - 25 : r.top + r.height / 2 - 12;
-        button.style.left = `${x}px`; button.style.top = `${y}px`;
-        button.hidden = r.bottom < 0 || r.top > window.innerHeight ||
-          (column && (x < area.left || x + 24 > area.right));
+      const bounds = grid.getBoundingClientRect();
+      const rects = new Map();
+      const rect = element => {
+        if (!rects.has(element)) rects.set(element, element.getBoundingClientRect());
+        return rects.get(element);
+      };
+      const placements = handles.map(({button, element, column, deletion}) => {
+        const r = rect(element);
+        const x = column ? r.left + r.width / 2 + (deletion ? 2 : -26) : deletion ? Math.min(bounds.right, area.right) + 2 : area.left - 26;
+        const y = column ? r.top - 25 : r.top + r.height / 2 - 12;
+        return {button, x, y, hidden: r.bottom < 0 || r.top > window.innerHeight ||
+          (column && (x < area.left || x + 24 > area.right))};
       });
+      const headers = resizers.length ? cells() : [];
+      const resizePlacements = resizers.map((button, index) => {
+        const r = rect(headers[index]);
+        return {button, x: r.right - 5, y: r.top, height: r.height,
+          hidden: r.right < area.left || r.right > area.right || r.bottom < 0 || r.top > window.innerHeight};
+      });
+      for (const {button, x, y, height, hidden} of [...placements, ...resizePlacements]) {
+        if (button.hidden !== hidden) button.hidden = hidden;
+        if (hidden) continue;
+        if (button.style.left !== `${x}px`) button.style.left = `${x}px`;
+        if (button.style.top !== `${y}px`) button.style.top = `${y}px`;
+        if (height != null && button.style.height !== `${height}px`) button.style.height = `${height}px`;
+      }
     };
-    const show = () => { overlay.classList.add("is-visible"); position(); };
-    // Include the external handles and the gap leading to them, without
-    // placing an invisible element over nearby Logseq controls.
+    const schedulePosition = () => {
+      if (disposed || frame !== null) return;
+      frame = requestAnimationFrame(() => { frame = null; position(); });
+    };
+    const show = () => {
+      if (!overlay.classList.contains("is-visible")) {
+        overlay.classList.add("is-visible"); schedulePosition();
+      }
+    };
+    // Hover only changes visibility. Moving within the table must not scan
+    // every row; geometry changes are handled by scroll/resize observers.
     const trackHover = (event) => {
       if (event.pointerType === "touch") return;
       const area = editor.getBoundingClientRect();
       const header = grid.getBoundingClientRect();
       const inside = event.clientX >= area.left - 30 && event.clientX <= area.right + 30 &&
         event.clientY >= Math.min(area.top, header.top - 28) && event.clientY <= Math.max(area.bottom, header.bottom + 30);
-      overlay.classList.toggle("is-visible", !!drag || state.dragging || inside);
-      if (inside || drag) position();
+      if (drag || state.dragging || inside) show();
+      else if (overlay.classList.contains("is-visible")) overlay.classList.remove("is-visible");
     };
     const leaveWindow = () => { if (!drag && !state.dragging) overlay.classList.remove("is-visible"); };
     editor.addEventListener("pointerenter", show);
@@ -185,7 +215,7 @@
           if (event.clientX > area.right - 24) editor.scrollLeft += 12;
           else if (event.clientX < area.left + 24) editor.scrollLeft -= 12;
         }
-        position();
+        schedulePosition();
       });
       button.addEventListener("pointerup", () => finish(false));
       button.addEventListener("pointercancel", () => finish(true));
@@ -223,19 +253,6 @@
     }
     // Temporary adjacent-column resizing: no block properties or API writes.
     let resizing = null;
-    const resizers = [];
-    const positionResizers = () => {
-      const area = editor.getBoundingClientRect();
-      const headers = cells();
-      resizers.forEach((button, index) => {
-        const rect = headers[index].getBoundingClientRect();
-        button.style.left = `${rect.right - 5}px`;
-        button.style.top = `${rect.top}px`;
-        button.style.height = `${rect.height}px`;
-        button.hidden = rect.right < area.left || rect.right > area.right ||
-          rect.bottom < 0 || rect.top > window.innerHeight;
-      });
-    };
     const endResize = cancel => {
       if (!resizing) return;
       const current = resizing;
@@ -247,7 +264,7 @@
         widths.splice(0, widths.length, ...current.sizes);
         viewWidths.set(widthKey(state.graph, state.uuid), [...widths]);
       }
-      position(); positionResizers();
+      schedulePosition();
     };
     if (truth(property(state, "table-wrap"))) {
       cells().slice(0, -1).forEach((cell, index) => {
@@ -280,7 +297,7 @@
           // Set the initial measured proportions for all columns, changing only this pair.
           current.cols.forEach((col, i) => { col.style.width = `${100 * current.sizes[i] / total}%`; });
           current.moved = true;
-          position(); positionResizers();
+          schedulePosition();
         });
         button.addEventListener("pointerup", () => endResize(false));
         button.addEventListener("pointercancel", () => endResize(true));
@@ -289,28 +306,22 @@
         resizers.push(button); overlay.append(button);
       });
     }
-    window.addEventListener("scroll", positionResizers, true);
-    window.addEventListener("resize", positionResizers);
-    const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(positionResizers) : null;
-    resizeObserver?.observe(grid);
-    positionResizers();
     const escape = event => { if (event.key === "Escape") { finish(true); endResize(true); } };
     document.addEventListener("keydown", escape);
-    window.addEventListener("scroll", position, true);
-    window.addEventListener("resize", position);
-    const observer = window.ResizeObserver ? new window.ResizeObserver(position) : null;
+    window.addEventListener("scroll", schedulePosition, true);
+    window.addEventListener("resize", schedulePosition);
+    const observer = window.ResizeObserver ? new window.ResizeObserver(schedulePosition) : null;
     observer?.observe(grid);
     position();
     return () => {
+      disposed = true;
+      if (frame !== null) cancelAnimationFrame(frame);
       finish(true); endResize(true); overlay.remove(); observer?.disconnect();
-      resizeObserver?.disconnect();
-      window.removeEventListener("scroll", positionResizers, true);
-      window.removeEventListener("resize", positionResizers);
       editor.removeEventListener("pointerenter", show);
       document.removeEventListener("pointermove", trackHover);
       document.removeEventListener("pointerleave", leaveWindow);
       document.removeEventListener("keydown", escape);
-      window.removeEventListener("scroll", position, true); window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", schedulePosition, true); window.removeEventListener("resize", schedulePosition);
     };
   };
   const remove = (table, state) => {
@@ -485,6 +496,8 @@
         }
         const state = states.get(table);
         if (state?.saving || state?.dragging || state?.editor.contains(document.activeElement)) continue;
+        if (state && state.content === block?.content
+          && JSON.stringify(state.effective) === JSON.stringify(block?.effective)) continue;
         wrapTable(table, block, state?.editor);
         if (!block || !truth(property(block, "table-editable")) || !parse(block.content)) {
           if (state) remove(table, state);

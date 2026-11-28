@@ -59,8 +59,8 @@ table.notes-table-nowrap :is(th, td), .notes-table-nowrap .notes-table-cell-mirr
 .references .ls-block table, .custom-query .ls-block table { margin-top: 1rem; }
 .notes-table-delete { cursor: pointer; border: 0; }
 .notes-table-delete:disabled { visibility: hidden; pointer-events: none; }
-/* Leave room for the bottom controls without changing cell dimensions. */
-.ls-block table { margin-bottom: 28px; }
+/* Column controls live above the header; keep add actions close to the grid. */
+.ls-block table { margin-bottom: 4px; }
 .references .ls-block table, .custom-query .ls-block table { margin-bottom: 1rem; }
 
 .notes-table-add-actions { display: flex; gap: 1rem; padding: 4px 0; }
